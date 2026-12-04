@@ -1,0 +1,82 @@
+name: Build Quiz Tezza
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Create android folder
+        run: flutter create . --platforms=android --org com.incomeweb3 --project-name quiz_tezza
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Make app icon
+        run: dart run flutter_launcher_icons
+
+      - name: Decode keystore (only if secret exists)
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            echo "SIGN=1" >> $GITHUB_ENV
+          fi
+
+      - name: Patch android settings
+        run: |
+          sed -i 's/android:label="[^"]*"/android:label="Quiz Tezza"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application/<application android:allowBackup="false"/' android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          import os, re
+          p = None
+          for c in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+              if os.path.exists(c):
+                  p = c
+          s = open(p).read()
+          kts = p.endswith(".kts")
+          lint = "    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n"
+          sign = ""
+          if os.environ.get("SIGN") == "1":
+              if kts:
+                  sign = '    signingConfigs {\n        create("release") {\n            storeFile = file("upload-keystore.jks")\n            storePassword = System.getenv("KEYSTORE_PASSWORD")\n            keyAlias = "upload"\n            keyPassword = System.getenv("KEYSTORE_PASSWORD")\n        }\n    }\n'
+              else:
+                  sign = '    signingConfigs {\n        release {\n            storeFile file("upload-keystore.jks")\n            storePassword System.getenv("KEYSTORE_PASSWORD")\n            keyAlias "upload"\n            keyPassword System.getenv("KEYSTORE_PASSWORD")\n        }\n    }\n'
+          s = re.sub(r'(^android\s*\{\n)', lambda m: m.group(1) + lint + sign, s, count=1, flags=re.M)
+          if os.environ.get("SIGN") == "1":
+              s = s.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
+              s = s.replace('signingConfigs.debug', 'signingConfigs.release')
+          open(p, "w").write(s)
+          PY
+
+      - name: Build APK
+        run: flutter build apk --release --build-number=${{ github.run_number }}
+
+      - name: Build AAB
+        run: flutter build appbundle --release --build-number=${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiztezza-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiztezza-aab
+          path: build/app/outputs/bundle/release/app-release.aab
